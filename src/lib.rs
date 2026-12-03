@@ -350,7 +350,7 @@ mod tests {
         let original = item("json#6");
         far_end
             .client()
-            .put(CONTAINER, "retained/json/json#6", &original.bytes)
+            .put_new(CONTAINER, "retained/json/json#6", &original.bytes)
             .expect("put");
         let receipt = ArchiveReceipt {
             location: blob("retained/json/json#6"),
@@ -372,7 +372,7 @@ mod tests {
         let store = far_end.store();
         let client = far_end.client();
         client
-            .put(CONTAINER, "retained/json/json#7", b"foreign")
+            .put_new(CONTAINER, "retained/json/json#7", b"foreign")
             .expect("put");
         let refused = store.archive(item("json#7")).expect_err("foreign bytes");
         assert!(
@@ -382,7 +382,7 @@ mod tests {
             "{refused}"
         );
         client
-            .put(CONTAINER, "retained/.meta/json/json#8", b"foreign")
+            .put_new(CONTAINER, "retained/.meta/json/json#8", b"foreign")
             .expect("put");
         let refused = store.archive(item("json#8")).expect_err("foreign metadata");
         assert!(
