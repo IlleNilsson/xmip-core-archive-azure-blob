@@ -8,6 +8,8 @@ An archived item is never written over (ADR-0040, amendment 2026-11-19). The rul
 
 The receipt is `azure-blob://<container>/<blob>`, the transport's origin for the blob (`azure_blob::origin`); a receipt naming another container is not this archive's. Until 2026-11-19 an archive put the bytes and then the metadata, each over whatever lay there, at `<blob>` and `<blob>.meta`, and the receipt named the account as well.
 
+Each request is signed by the identity the archive is handed (`AzureBlobArchive::presenting`): the account key, presented by Shared Key's module, [xmip-core-authenticate-azure-shared-key](https://github.com/IlleNilsson/xmip-core-authenticate-azure-shared-key), handed in by the build, through the transport's `Client` (ADR-0068, amendment 2026-12-04). Its tests sign and admit by stand-ins. Until 2026-12-04 the archive was built with the account key itself.
+
 ## Verification
 
 The included workflow is manual-only and calls the versioned shared workflow at

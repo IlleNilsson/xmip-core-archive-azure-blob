@@ -18,7 +18,11 @@
 //! A xmip-core-archive **technology** (repository-model.md): it depends on
 //! the archive capability for the [`ArchiveStore`] and [`Named`] traits and
 //! the item, receipt and error types, and on the Azure Blob transport
-//! technology for the signed requests — Shared Key over the Blob REST API.
+//! technology for the signed requests — Shared Key over the Blob REST API,
+//! signed by the identity the archive is handed
+//! ([`AzureBlobArchive::presenting`]), whose presenter is Shared Key's
+//! module, handed in by the build (ADR-0068). Until 2026-12-04 the archive
+//! was built with the account key itself.
 //!
 //! An archive never deletes (ADR-0040): this one creates and gets, nothing
 //! else. The receipt is `azure-blob://<container>/<blob>`, the transport's
@@ -30,37 +34,47 @@ use std::time::Duration;
 use archive::named::{self, Created, Named};
 use archive::{ArchiveError, ArchiveItem, ArchiveReceipt, ArchiveStore};
 use azure_blob::Client;
+use transport::Presenting;
 
 /// An archive that keeps items as blobs under one prefix of one container.
 pub struct AzureBlobArchive {
     endpoint: String,
     account: String,
-    key_base64: String,
     container: String,
     prefix: String,
     timeout: Option<Duration>,
+    /// The identity every request is signed by; unsigned where none.
+    presenting: Option<Presenting>,
 }
 
 impl AzureBlobArchive {
     /// An archive writing to `container` at `endpoint` —
     /// `https://account.blob.core.windows.net` in the cloud,
-    /// `http://127.0.0.1:10000` for Azurite — as `account` with its key,
-    /// base64, under no prefix.
+    /// `http://127.0.0.1:10000` for Azurite — as `account`, under no
+    /// prefix. Any real endpoint wants [`Self::presenting`].
     #[must_use]
     pub fn new(
         endpoint: impl Into<String>,
         account: impl Into<String>,
-        key_base64: impl Into<String>,
         container: impl Into<String>,
     ) -> Self {
         Self {
             endpoint: endpoint.into(),
             account: account.into(),
-            key_base64: key_base64.into(),
             container: container.into(),
             prefix: String::new(),
             timeout: None,
+            presenting: None,
         }
+    }
+
+    /// Every request signed by the identity `presenting` holds — the
+    /// account key, presented by Shared Key's module — its secret read as
+    /// each request is made.
+    #[must_use]
+    pub fn presenting(mut self, presenting: Presenting) -> Self {
+        self.presenting = Some(presenting);
+        self
     }
 
     /// The prefix every blob name is laid out under, `retained` say.
@@ -78,7 +92,7 @@ impl AzureBlobArchive {
     }
 
     fn client(&self) -> Result<Client, ArchiveError> {
-        let client = Client::new(&self.endpoint, &self.account, &self.key_base64)
+        let client = Client::new(&self.endpoint, &self.account, self.presenting.clone())
             .map_err(ArchiveError::caused_by)?;
         Ok(match self.timeout {
             Some(timeout) => client.timing_out_after(timeout),
@@ -141,17 +155,30 @@ mod tests {
     use super::*;
     use archive::checksum::sha256_hex;
     use archive::fixture::{item, secs};
+    use azure::signing::SHARED_KEY;
     use azure_blob::{Event, Session};
     use std::assert_matches;
     use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
     use std::thread::JoinHandle;
+    use transport::secured::Kept;
 
     /// `secret`, base64.
     const KEY: &str = "c2VjcmV0";
     const CONTAINER: &str = "orders-archive";
 
-    /// A far end answering every signed request, one connection each,
-    /// until the test is [`FarEnd::done`] with it.
+    /// The account key, the archive's secret, presented by the transport
+    /// capability's stand-in: the signature is its mechanism's module's to
+    /// test (ADR-0068).
+    fn presenting() -> Presenting {
+        let kept = Arc::new(Kept::default());
+        kept.set("partner-x.archive", xcore::SecretKind::Password, KEY);
+        kept.presenting_in("partner-x.archive", SHARED_KEY)
+    }
+
+    /// A far end admitting every request the stand-in signed as `acct`
+    /// with [`KEY`], one connection each, until the test is
+    /// [`FarEnd::done`] with it.
     struct FarEnd {
         address: String,
         serving: JoinHandle<(Session, Vec<Event>)>,
@@ -161,10 +188,9 @@ mod tests {
         fn new() -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
             let address = listener.local_addr().expect("address").to_string();
+            let admit = http::fixture::admitting(SHARED_KEY[0], "acct", KEY);
             let serving = std::thread::spawn(move || {
-                let mut session = Session::new("acct", KEY)
-                    .expect("base64")
-                    .timing_out_after(secs(2));
+                let mut session = Session::new(Some(admit)).timing_out_after(secs(2));
                 let mut events = Vec::new();
                 // A connection that sends nothing is the test saying done.
                 while let Ok(event) = session.serve_one(&listener) {
@@ -176,16 +202,21 @@ mod tests {
         }
 
         fn store(&self) -> AzureBlobArchive {
-            AzureBlobArchive::new(format!("http://{}", self.address), "acct", KEY, CONTAINER)
+            AzureBlobArchive::new(format!("http://{}", self.address), "acct", CONTAINER)
+                .presenting(presenting())
                 .with_prefix("retained")
                 .timing_out_after(secs(2))
         }
 
         /// A client beside the archive, for what the archive did not do.
         fn client(&self) -> Client {
-            Client::new(&format!("http://{}", self.address), "acct", KEY)
-                .expect("endpoint")
-                .timing_out_after(secs(2))
+            Client::new(
+                &format!("http://{}", self.address),
+                "acct",
+                Some(presenting()),
+            )
+            .expect("endpoint")
+            .timing_out_after(secs(2))
         }
 
         /// What the far end holds and what it saw.
@@ -439,10 +470,14 @@ mod tests {
             receipt.location = location.to_string();
             assert!(store.restore(&receipt).is_err(), "{location}");
         }
-        let wrong_key = AzureBlobArchive::new("http://127.0.0.1:1", "acct", "not base64!", "c");
+        let far_end = FarEnd::new();
+        let unsigned = AzureBlobArchive::new(format!("http://{}", far_end.address), "acct", "c");
+        let refused = unsigned.archive(item("json#11")).expect_err("unsigned");
         assert!(
-            wrong_key.archive(item("json#11")).is_err(),
-            "no request is made"
+            refused.message.contains("AuthenticationFailed"),
+            "{refused}"
         );
+        let (session, _) = far_end.done();
+        assert!(session.blobs().is_empty(), "nothing taken unsigned");
     }
 }

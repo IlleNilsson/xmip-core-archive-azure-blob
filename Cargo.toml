@@ -15,13 +15,25 @@ path = "src/lib.rs"
 # (repository-model.md). The ArchiveStore trait and its types live there.
 archive = { workspace = true }
 # The connection: the sibling transport technology's Client puts and gets
-# Shared Key signed blobs, and its Session is the far end a test binds.
+# signed blobs, and its Session is the far end a test binds.
 azure_blob = { workspace = true }
+# The identity every request is signed by (`transport::Presenting`), its
+# presenter Shared Key's module, handed in by the build (ADR-0068).
+transport = { workspace = true }
 
 [dev-dependencies]
 # The tests archive the capability's fixture item (ADR-0044); the feature
 # is enabled here so it is never part of a production build.
 archive = { workspace = true, features = ["test-support"] }
+# The account key held in memory and presented by the transport
+# capability's stand-in, never a mechanism's module (ADR-0068).
+transport = { workspace = true, features = ["test-support"] }
+xcore = { workspace = true }
+# The form Shared Key goes out in (`azure::signing::SHARED_KEY`), and the
+# stand-in admission the far end checks the stand-in's signature by
+# (`http::fixture::admitting`).
+azure = { workspace = true }
+http = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true
