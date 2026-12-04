@@ -3,7 +3,7 @@ name = "xmip-core-archive-azure-blob"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-repository = "https://github.com/IlleNilsson/xmip-core-archive-azure-blob"
+repository = "https://github.com/xmip-io/xmip-core-archive-azure-blob"
 description = "Azure Blob Storage archive target: one item is one blob in a container, its TOML metadata a second blob under .meta, each created only where none is and never written over. A xmip-core-archive technology."
 publish.workspace = true
 
